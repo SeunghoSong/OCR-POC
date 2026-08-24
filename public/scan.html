@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>OCR POC - Scan</title>
+<script src="/socket.io/socket.io.js"></script>
+<style>
+  body { font-family: sans-serif; max-width: 480px; margin: 20px auto; padding: 0 16px; text-align: center; }
+  video { width: 100%; border-radius: 4px; }
+</style>
+</head>
+<body>
+<h1>카메라 스캔</h1>
+<video id="video" autoplay playsinline muted></video>
+<canvas id="canvas" style="display:none;"></canvas>
+<p id="status">카메라 권한 요청 중...</p>
+
+<script>
+  const video = document.getElementById('video');
+  const canvas = document.getElementById('canvas');
+  const status = document.getElementById('status');
+  const socket = io();
+  const INTERVAL_MS = 400;
+
+  async function start() {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      video.srcObject = stream;
+      status.textContent = '전송 중...';
+      setInterval(captureAndSend, INTERVAL_MS);
+    } catch (err) {
+      console.error(err);
+      status.textContent = `카메라 접근 실패 [${err.name}]: ${err.message}`;
+    }
+  }
+
+  function captureAndSend() {
+    if (!video.videoWidth) return;
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const image = canvas.toDataURL('image/jpeg', 0.6);
+    socket.emit('frame', { image, ts: Date.now() });
+  }
+
+  start();
+</script>
+</body>
+</html>
