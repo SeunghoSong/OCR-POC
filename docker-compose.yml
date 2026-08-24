@@ -1,0 +1,24 @@
+version: '3.8'
+
+services:
+  # 2번 서버 (Zone 2: PROCESSING / OCR & 웹소켓)
+  ocr-server:
+    build: .
+    container_name: ocr_pipeline_server
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      # 로컬 호스트 폴더와 컨테이너 간 실시간 데이터/로그 동기화
+      - ./captures:/app/captures
+      - ./output_json:/app/output_json
+      - ./index.html:/app/index.html
+      - ./server.py:/app/server.py
+    environment:
+      - PYTHONUNBUFFERED=1
+    networks:
+      - ocr-network
+
+networks:
+  ocr-network:
+    driver: bridge
