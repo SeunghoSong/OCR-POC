@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>OCR POC - Home</title>
+<script src="/socket.io/socket.io.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+<style>
+  body { font-family: sans-serif; max-width: 600px; margin: 40px auto; padding: 0 16px; }
+  #qrcode { margin: 16px 0; }
+  #scan-url { word-break: break-all; color: #555; }
+  #log { border: 1px solid #ccc; border-radius: 4px; padding: 8px; height: 300px; overflow-y: auto; font-family: monospace; font-size: 13px; }
+  #log div { padding: 2px 0; border-bottom: 1px solid #eee; }
+</style>
+</head>
+<body>
+<h1>OCR POC</h1>
+<p>아래 QR코드를 폰으로 스캔하여 카메라 페이지에 접속하세요.</p>
+<div id="qrcode"></div>
+<p id="scan-url"></p>
+
+<h2>OCR 결과 로그</h2>
+<div id="log"></div>
+
+<script>
+  const scanUrl = `${location.origin}/scan.html`;
+  document.getElementById('scan-url').textContent = scanUrl;
+  new QRCode(document.getElementById('qrcode'), { text: scanUrl, width: 200, height: 200 });
+
+  const socket = io();
+  const log = document.getElementById('log');
+  socket.on('ocr-result', (data) => {
+    const line = document.createElement('div');
+    const time = new Date(data.ts).toLocaleTimeString();
+    line.textContent = `[${time}] ${data.text}`;
+    log.prepend(line);
+  });
+</script>
+</body>
+</html>
