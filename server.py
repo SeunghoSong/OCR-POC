@@ -3,23 +3,40 @@ import time
 import os
 import re
 import json
+import base64
 import asyncio
 import cv2
 import numpy as np
+from pydantic import BaseModel
+from spellchecker import SpellChecker
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 import uvicorn
 
 app = FastAPI()
+
+# 1번 프론트엔드 연동을 위한 CORS 허용
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 OUTPUT_JSON_DIR = "output_json"
 CAPTURES_DIR = "captures"
 os.makedirs(OUTPUT_JSON_DIR, exist_ok=True)
 os.makedirs(CAPTURES_DIR, exist_ok=True)
 
-# ==============================================================================
-# ★ [플러그인 OCR 엔진 아키텍처]
-# ==============================================================================
+# 0. 영문 철자 교정기(SpellChecker)
+print("[INFO] 영문 철자 교정기(SpellChecker) 로딩 중...")
+spell = SpellChecker(language='en')
+spell.word_frequency.load_words(['wifi', 'wi-fi', 'bluetooth', 'qrcode', 'dataset'])
+print("[SUCCESS] 영문 철자 교정기 준비 완료!")
+
+# 1. OCR 엔진 로드
 CURRENT_ENGINE_TYPE = "easyocr"
 
 class BaseOCREngine:
@@ -31,7 +48,7 @@ class EasyOCREngine(BaseOCREngine):
         import easyocr
         print("[INFO] EasyOCR 딥러닝 엔진 로딩 중...")
         self.reader = easyocr.Reader(['en'], gpu=False)
-        print("[SUCCESS] EasyOCR 준비 완료! (스레드 격리 모드)")
+        print("[SUCCESS] EasyOCR 준비 완료! (1번 Node.js 연동 모드)")
 
     def extract_text(self, image):
         return self.reader.readtext(
@@ -50,19 +67,19 @@ def get_ocr_engine(engine_type="easyocr"):
 
 ocr_engine = get_ocr_engine(CURRENT_ENGINE_TYPE)
 
-# ==============================================================================
-# 파이프라인 파라미터
-# ==============================================================================
 MIN_CONFIDENCE = 0.35
 MIN_TEXT_LEN = 20
 DEDUP_COOLDOWN = 2.0
 capture_count = 0
 
 last_saved_card_id = ""
-last_saved_title = ""
+last_saved_first_line = ""
 last_saved_time = 0
 
-def clean_and_resize(image, target_w=960):
+# ==============================================================================
+# 🎨 전처리: 컬러 엣지 샤프닝
+# ==============================================================================
+def advanced_color_preprocessing(image, target_w=960):
     h, w = image.shape[:2]
     if w > target_w:
         scale = target_w / float(w)
@@ -70,13 +87,64 @@ def clean_and_resize(image, target_w=960):
         resized = cv2.resize(image, (target_w, target_h), interpolation=cv2.INTER_AREA)
     else:
         resized = image
-    return resized
+
+    gaussian = cv2.GaussianBlur(resized, (0, 0), 2.0)
+    sharpened = cv2.addWeighted(resized, 1.4, gaussian, -0.4, 0)
+    return sharpened
+
+# ==============================================================================
+# 📝 후처리: 영문 오타 및 노이즈 자동 교정
+# ==============================================================================
+COMMON_OCR_REPLACEMENTS = {
+    'Iaid': 'laid',
+    'Ihe': 'the',
+    'Ihis': 'this',
+    'Ihat': 'that',
+    'Ihey': 'they',
+    'Ihere': 'there',
+    'IS': 'is',
+    'shor': 'short',
+    'fo': 'for',
+    've1ns': 'veins',
+    'p1pes': 'pipes',
+    'c1ty': 'city'
+}
+
+def correct_word_spelling(word):
+    clean_w = re.sub(r'^[~`^_"\'|]+|[~`^_"\'|]+$', '', word)
+    if not clean_w:
+        return ""
+
+    trailing_punct = ""
+    if clean_w[-1] in '.,!?:;':
+        trailing_punct = clean_w[-1]
+        clean_w = clean_w[:-1]
+
+    if clean_w in COMMON_OCR_REPLACEMENTS:
+        clean_w = COMMON_OCR_REPLACEMENTS[clean_w]
+    elif clean_w.isalpha() and len(clean_w) >= 3 and not clean_w.isupper():
+        if clean_w.lower() not in spell:
+            candidate = spell.correction(clean_w.lower())
+            if candidate and len(candidate) == len(clean_w):
+                if clean_w[0].isupper():
+                    clean_w = candidate.capitalize()
+                else:
+                    clean_w = candidate
+
+    return clean_w + trailing_punct
+
+def intelligent_post_process(raw_text):
+    cleaned = re.sub(r'[\^~_`|]+', '', raw_text)
+    words = cleaned.split()
+    corrected_words = [correct_word_spelling(w) for w in words]
+    result = " ".join([w for w in corrected_words if w])
+    result = re.sub(r':(?=\s+[A-Z]|$)', '.', result)
+    return result
 
 def parse_card_text_by_position(results, auto_id):
     sorted_results = sorted(results, key=lambda r: (r[0][0][1], r[0][0][0]))
     
     card_id = None
-    title_candidates = []
     paragraphs = []
     current_paragraph = []
     last_y = -1
@@ -94,12 +162,6 @@ def parse_card_text_by_position(results, auto_id):
                 card_id = str(match.group(0)).zfill(3)
                 continue
 
-        if len(paragraphs) == 0 and len(current_paragraph) == 0 and (t.isupper() or len(title_candidates) < 2):
-            if len(t.split()) <= 6 and not t.endswith('.'):
-                title_candidates.append(t)
-                last_y = curr_y
-                continue
-
         if last_y != -1 and (curr_y - last_y > 40):
             if current_paragraph:
                 paragraphs.append(" ".join(current_paragraph))
@@ -114,30 +176,22 @@ def parse_card_text_by_position(results, auto_id):
     if not card_id:
         card_id = f"CARD_{auto_id:03d}"
 
-    title = " ".join(title_candidates).strip() if title_candidates else "UNKNOWN"
-    card_body = "\n\n".join(paragraphs).strip()
-
-    if title == "UNKNOWN" and paragraphs:
-        title = paragraphs[0]
-        card_body = "\n\n".join(paragraphs[1:]).strip()
-
-    raw_text = f"{title}\n\n{card_body}".strip()
+    corrected_paragraphs = [intelligent_post_process(p) for p in paragraphs]
+    card_body = "\n\n".join(corrected_paragraphs).strip()
 
     return {
         "card_id": card_id,
-        "title": title,
-        "card_body": card_body if card_body else title,
-        "raw_text": raw_text
+        "card_body": card_body
     }
 
-def print_pretty_card_box(card_id, title, card_body, conf, elapsed, json_file):
+def print_pretty_card_box(card_id, card_body, conf, elapsed, json_file):
     border = "═" * 70
     print("\n" + "╔" + border + "╗")
-    print(f"║ 📇 [Card #{card_id}]  {title.upper():<54} ║")
+    print(f"║ 📇 [Card #{card_id}]  {'1번 연동 성공 (JSON 자동 생성)':<45} ║")
     print("╠" + border + "╣")
     
     paragraphs = card_body.split("\n\n")
-    for p in paragraphs:
+    for idx, p in enumerate(paragraphs):
         words = p.split()
         line = "║   "
         for w in words:
@@ -148,130 +202,98 @@ def print_pretty_card_box(card_id, title, card_body, conf, elapsed, json_file):
                 line += w + " "
         if line.strip() != "║":
             print(f"{line:<69}║")
-        print(f"║{' ':<70}║")
+        if idx < len(paragraphs) - 1:
+            print(f"║{' ':<70}║")
 
     print("╠" + border + "╣")
     print(f"║ 📊 신뢰도: {conf*100:.1f}%  |  ⏱️ 소요: {elapsed:.2f}s  |  💾 {json_file:<24} ║")
     print("╚" + border + "╝\n")
 
-@app.get("/")
-async def get_index():
+# ==============================================================================
+# 🌟 [1번 Node.js 게이트웨이 연동용 HTTP POST /ocr 엔드포인트]
+# ==============================================================================
+class OCRPayload(BaseModel):
+    image: str  # Base64 데이터 URL (예: data:image/jpeg;base64,...)
+
+@app.post("/ocr")
+async def handle_ocr_request(payload: OCRPayload):
+    global capture_count, last_saved_card_id, last_saved_first_line, last_saved_time
+    start_time = time.time()
+    capture_count += 1
+
     try:
-        with open("index.html", "r", encoding="utf-8") as f:
-            return HTMLResponse(content=f.read())
-    except FileNotFoundError:
-        return HTMLResponse(content="<h2>index.html 파일을 찾을 수 없습니다.</h2>")
+        # 1. Base64 이미지 디코딩
+        img_str = payload.image
+        if "," in img_str:
+            img_str = img_str.split(",")[1]
+        img_bytes = base64.b64decode(img_str)
+        nparr = np.frombuffer(img_bytes, np.uint8)
+        frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
 
-@app.websocket("/ws/stream")
-async def video_stream_endpoint(websocket: WebSocket):
-    global capture_count, last_saved_card_id, last_saved_title, last_saved_time
-    await websocket.accept()
-    print("\n" + "="*65)
-    print("📱 [CONNECTED] 스마트폰 카메라 연결 (스레드 격리 & 지연 0% 모드)")
-    print("="*65)
+        if frame is None:
+            return {"text": "[ERROR] Image decode failed"}
 
-    latest_frame = None
+        # 2. 전처리 & AI OCR 추론
+        proc_img = advanced_color_preprocessing(frame, target_w=960)
+        cv2.imwrite(f"{CAPTURES_DIR}/latest_raw.jpg", proc_img)
 
-    async def receive_frames():
-        """스마트폰에서 들어오는 영상 중 항상 '가장 최신 프레임 1장'만 메모리에 유지"""
-        nonlocal latest_frame
-        try:
-            while True:
-                data = await websocket.receive_bytes()
-                nparr = np.frombuffer(data, np.uint8)
-                frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-                if frame is not None:
-                    latest_frame = frame  # 항상 최신 프레임으로 덮어씀 (과거 프레임 자동 폐기!)
-        except WebSocketDisconnect:
-            pass
-        except Exception:
-            pass
+        results = await asyncio.to_thread(ocr_engine.extract_text, proc_img)
+        elapsed = time.time() - start_time
 
-    async def process_ocr_worker():
-        """메인 이벤트 루프를 방해하지 않고 별도 스레드에서 OCR을 실행하는 비동기 워커"""
-        nonlocal latest_frame
-        global capture_count, last_saved_card_id, last_saved_title, last_saved_time
+        if not results:
+            return {"text": ""}
 
-        while True:
-            if latest_frame is not None:
-                # 1. 최신 프레임을 꺼내고 버퍼를 즉시 비움 (실시간 동기화)
-                frame_to_process = latest_frame
-                latest_frame = None
+        valid_results = [r for r in results if r[2] >= 0.20 and len(r[1].strip()) >= 2]
+        if not valid_results:
+            return {"text": ""}
 
-                start_time = time.time()
-                capture_count += 1
+        confidences = [float(r[2]) for r in valid_results]
+        avg_conf = sum(confidences) / len(confidences)
 
-                target_img = clean_and_resize(frame_to_process, target_w=960)
-                cv2.imwrite(f"{CAPTURES_DIR}/latest_raw.jpg", target_img)
+        # 3. Y좌표 위치 정렬 및 지능형 오타 교정
+        parsed = parse_card_text_by_position(valid_results, capture_count)
+        card_body = parsed["card_body"]
+        card_id = parsed["card_id"]
 
-                # 2. ★ 핵심: asyncio.to_thread로 OCR을 별도 스레드에서 실행! (이벤트 루프 멈춤 100% 방지)
-                results = await asyncio.to_thread(ocr_engine.extract_text, target_img)
-                elapsed = time.time() - start_time
+        # 4. 유효 데이터 시 3번 전달용 JSON 파일 저장
+        if avg_conf >= MIN_CONFIDENCE and len(card_body) >= MIN_TEXT_LEN:
+            now = time.time()
+            first_line = card_body.split("\n")[0][:15]
 
-                if results:
-                    valid_results = [r for r in results if r[2] >= 0.20 and len(r[1].strip()) >= 2]
+            is_dup = (card_id == last_saved_card_id or first_line == last_saved_first_line) and (now - last_saved_time < DEDUP_COOLDOWN)
 
-                    if valid_results:
-                        confidences = [float(r[2]) for r in valid_results]
-                        avg_conf = sum(confidences) / len(confidences)
+            if not is_dup:
+                last_saved_card_id = card_id
+                last_saved_first_line = first_line
+                last_saved_time = now
 
-                        parsed = parse_card_text_by_position(valid_results, capture_count)
+                img_filename = f"{CAPTURES_DIR}/card_{card_id}_{capture_count:04d}.jpg"
+                cv2.imwrite(img_filename, proc_img)
 
-                        if avg_conf >= MIN_CONFIDENCE and len(parsed["raw_text"]) >= MIN_TEXT_LEN:
-                            now = time.time()
-                            card_id = parsed["card_id"]
-                            title_prefix = parsed["title"][:12]
+                # 3번 전달용 최종 3대 필드 JSON 파일 생성
+                json_data = {
+                    "card_id": card_id,
+                    "card_body": card_body,
+                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S")
+                }
 
-                            is_dup = (card_id == last_saved_card_id or title_prefix == last_saved_title) and (now - last_saved_time < DEDUP_COOLDOWN)
+                json_filename = f"{OUTPUT_JSON_DIR}/card_{card_id}_{capture_count:04d}.json"
+                with open(json_filename, "w", encoding="utf-8") as jf:
+                    json.dump(json_data, jf, ensure_ascii=False, indent=2)
 
-                            if not is_dup:
-                                last_saved_card_id = card_id
-                                last_saved_title = title_prefix
-                                last_saved_time = now
+                print_pretty_card_box(card_id, card_body, avg_conf, elapsed, f"card_{card_id}_{capture_count:04d}.json")
 
-                                img_filename = f"{CAPTURES_DIR}/card_{card_id}_{capture_count:04d}.jpg"
-                                cv2.imwrite(img_filename, target_img)
+        # 1번 프론트에 결과 반환
+        return {"text": card_body, "card_id": card_id}
 
-                                json_data = {
-                                    "card_id": card_id,
-                                    "title": parsed["title"],
-                                    "card_body": parsed["card_body"],
-                                    "raw_text": parsed["raw_text"],
-                                    "confidence": round(avg_conf, 3),
-                                    "captured_image": img_filename,
-                                    "processing_time_sec": round(elapsed, 3),
-                                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S")
-                                }
+    except Exception as e:
+        print(f"[ERROR] OCR processing failed: {e}")
+        return {"text": f"[ERROR] {str(e)}"}
 
-                                json_filename = f"{OUTPUT_JSON_DIR}/card_{card_id}_{capture_count:04d}.json"
-                                with open(json_filename, "w", encoding="utf-8") as jf:
-                                    json.dump(json_data, jf, ensure_ascii=False, indent=2)
-
-                                with open("latest_card_preview.txt", "w", encoding="utf-8") as pf:
-                                    pf.write(f"[{card_id}] {parsed['title']}\n\n{parsed['card_body']}\n\n(신뢰도: {avg_conf*100:.1f}%)")
-
-                                print_pretty_card_box(
-                                    card_id,
-                                    parsed["title"],
-                                    parsed["card_body"],
-                                    avg_conf,
-                                    elapsed,
-                                    f"card_{card_id}_{capture_count:04d}.json"
-                                )
-                            else:
-                                print(f"[{time.strftime('%H:%M:%S')}] 🔁 [중복 스킵] #{card_id} 【{parsed['title'][:15]}】")
-
-            await asyncio.sleep(0.05) # 50ms 대기
-
-    recv_task = asyncio.create_task(receive_frames())
-    proc_task = asyncio.create_task(process_ocr_worker())
-
-    done, pending = await asyncio.wait([recv_task, proc_task], return_when=asyncio.FIRST_COMPLETED)
-    for task in pending:
-        task.cancel()
-    print("\n📴 [DISCONNECTED] 스마트폰 연결 종료")
+@app.get("/")
+async def root_health():
+    return {"status": "ok", "service": "Zone 2 OCR AI Backend", "port": 5000}
 
 if __name__ == "__main__":
-    print(f"🚀 FastAPI 서버 시작 (엔진: {CURRENT_ENGINE_TYPE.upper()}): http://localhost:8000")
-    # 웹소켓 타임아웃 방지 옵션 추가
-    uvicorn.run(app, host="0.0.0.0", port=8000, ws_ping_interval=10, ws_ping_timeout=30)
+    print(f"🚀 2번 OCR AI 백엔드 서버 가동 (1번 연동 포트: 5000): http://localhost:5000")
+    uvicorn.run(app, host="0.0.0.0", port=5000)

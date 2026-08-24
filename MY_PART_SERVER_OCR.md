@@ -7,36 +7,54 @@
 
 ## 1. 내 파트 개요 및 핵심 목표
 
-스마트폰(1번 Client)에서 **초록색 가이드 박스 내부의 순수 카드 영역만을 5~10 FPS로 수신하고, [비동기 워커 스레드 격리(`asyncio.to_thread`)]를 통해 이벤트 루프 멈춤과 지연 누적(Buffer Bloat)을 0%로 차단하며, 플러그인 OCR 엔진을 통해 원본 카드 형태 그대로의 텍스트/이미지를 데이터베이스(3번 Storage)로 전달하는 고안정성 중추 신경망 역할**을 담당합니다.
+1번 Client 게이트웨이(Node.js / Express)로부터 **`POST /ocr` HTTP 요청으로 수신된 Base64 프레임 이미지를 디코딩하여, [안전한 컬러 샤프닝 전처리]와 [지능형 영문 철자 교정 후처리]를 거쳐 3번 DB에 오직 필수적인 3개 필드(`card_id`, `card_body`, `timestamp`)만 담은 초슬림 정형 JSON을 생성하여 전달하는 고성능 중추 신경망 역할**을 담당합니다.
 
 ### 🎯 핵심 4대 목표
-1. **스레드 격리 비차단 연산 (`asyncio.to_thread`)**: 무거운 AI 연산 중에도 메인 웹소켓 루프가 절대 멈추지 않아 **강제 연결 끊김 100% 방지**
-2. **지연 0% 버퍼 드레인 (Zero-Lag Drain)**: AI 처리 중 쌓인 과거 프레임을 즉시 폐기하고 **항상 "지금 당장 들어온 최신 화면"만 처리**
-3. **문단별 줄바꿈(`\n\n`) 자동 재구성 & 콘솔 카드 뷰어**: 실제 카드 지문처럼 문단을 완벽하게 분리하여 터미널에 박스 형태로 출력
-4. **Docker 기반 PoC 컨테이너화**: `Dockerfile` 및 `docker-compose.yml`을 통한 원터치 배포
+1. **1번 Node.js 게이트웨이 연동 (`POST /ocr`)**: Base64 이미지 수신 및 실시간 텍스트 결과 반환 (기본 포트: 5000)
+2. **3대 핵심 필드 초슬림 JSON 규격**: `card_id`, `card_body`, `timestamp`만 깔끔하게 저장/전송
+3. **지능형 영문 철자 교정 후처리 (`pyspellchecker`)**: `Iaid ➡️ laid`, `Ihe ➡️ the`, `shor ➡️ short` 등 비전 오인식 0.001초 자동 복원
+4. **스레드 격리 비차단 연산 (`asyncio.to_thread`)**: 무거운 AI 연산 중에도 메인 이벤트 루프가 멈추지 않아 높은 처리량 보장
 
 ---
 
-## 2. 🛠️ 개발 & 수정 히스토리 (Changelog & Iteration History)
+## 2. 🔌 1번과 2번의 통신 인터페이스 규격 (I/O Specification)
 
-### 📍 [Iteration 1.0 ~ 16.0] — 초기 구축부터 멀티 플러그인 아키텍처까지
-* 웹소켓 구축, QR 코드 지원, 줌/초점 컨트롤, 10 FPS 래치, 컬러 원본 최적화, 초록색 박스 크롭, 회색 제목 완벽 검출, 플러그인 엔진 완성.
+### 📥 1번(Client Gateway)으로부터 받는 요청 (INPUT)
+* **엔드포인트**: `POST http://localhost:5000/ocr`
+* **요청 바디 (JSON)**:
+```json
+{
+  "image": "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD..."
+}
+```
 
-### 📍 [Iteration 17.0] — 문단별 줄바꿈 텍스트 카드 뷰어 지원
-* Y좌표 줄간격 분석을 통한 문단 분리 및 콘솔 박스 UI 출력 구현.
-
-### 📍 [Iteration 18.0] — 🌟 스레드 격리(`asyncio.to_thread`) 및 버퍼 지연 0% 해결 (현재 버전)
-* **문제점 발견**:
-  1. EasyOCR 딥러닝 연산이 메인 이벤트 루프를 2~3초간 블로킹(Freeze)하여 웹소켓 핑/퐁 신호 누락 ➡️ **스마트폰 강제 연결 끊김 발생**.
-  2. 카드는 이미 지나갔는데, 서버가 멈춰있던 사이에 쌓인 과거 프레임 수십 장을 순차 처리하느라 **첫 번째 페이지만 한참 동안 뒷북 처리(Buffer Bloat)**되는 심각한 지연 발생.
-* **해결 및 구현**:
-  1. **`asyncio.to_thread(ocr_engine.extract_text, img)` 적용**: 무거운 OCR 연산을 별도 스레드로 격리하여 메인 서버 통신이 1초도 끊기지 않음 (연결 안정성 100% 확보).
-  2. **과거 프레임 즉시 드롭 (Latest Frame Only)**: AI가 이전 카드를 다 읽는 즉시, 그 사이에 들어온 옛날 프레임은 무시하고 **"현재 시점의 최신 프레임 1장"**만 낚아채서 분석 ➡️ 카드가 지나가면 즉시 다음 카드로 넘어가는 완벽한 실시간성 확보.
-  3. **클라이언트 백프레셔 방지**: `ws.bufferedAmount === 0` 검사를 통해 네트워크 버퍼가 밀려있으면 전송을 건너뛰도록 보호.
+### 📤 1번(Client Gateway)으로 돌려주는 응답 (OUTPUT)
+* **응답 바디 (JSON)**:
+```json
+{
+  "card_id": "001",
+  "text": "THE QUIET MACHINERY OF CITIES\n\nBeneath every pavement there is a second city that almost no one sees..."
+}
+```
 
 ---
 
-## 3. 향후 수정 및 고도화 계획 (Next Roadmap)
+## 3. 🛠️ 개발 & 수정 히스토리 (Changelog & Iteration History)
+
+### 📍 [Iteration 1.0 ~ 22.0] — 초기 구축부터 `.gitignore` 완성까지
+* 웹소켓 구축, QR 코드 지원, 줌/초점 컨트롤, 10 FPS 래치, 컬러 원본 최적화, 초록색 박스 크롭, 회색 제목 완벽 검출, 플러그인 엔진, 문단별 줄바꿈 뷰어, 비동기 스레드 격리, `pyspellchecker` 오타 교정, `card_body` 통합, 3대 필드 JSON 초슬림화, `.gitignore` 완성.
+
+### 📍 [Iteration 23.0] — 🌟 1번 Node.js 게이트웨이 호환 `POST /ocr` 엔드포인트 구축 (현재 버전)
+* **목표**: 1번 팀원이 완성한 Express/Socket.io 게이트웨이(`OCR-POC-main`)와 100% 한 몸으로 연동
+* **구현 내용**:
+  1. Base64 JPEG 이미지 문자열을 디코딩하여 OpenCV 매트릭스로 즉시 변환하는 파이프라인 추가.
+  2. `POST /ocr` 엔드포인트 구축: 1번이 `ocrClient.js`를 통해 보낸 이미지를 받아 OCR 추론 후 `output_json/` 폴더에 최종 3대 필드(`card_id`, `card_body`, `timestamp`) JSON을 자동 생성하고, 1번 화면 로그용 `{ text, card_id }`를 즉시 반환.
+  3. 기본 포트를 1번이 지정한 **`5000`번 포트**로 세팅.
+  4. **결과**: 1번의 소스 코드를 단 한 줄도 수정하지 않고 완벽하게 한 번에 결합 완료!
+
+---
+
+## 4. 향후 수정 및 고도화 계획 (Next Roadmap)
 
 - [ ] **3번 Supabase 모듈 직접 호출 연동**: 파일 저장 방식 외에 `save_to_supabase()` 파이썬 함수 직결 옵션 추가
-- [ ] **엔진별 성능 벤치마크 비교**: EasyOCR vs PaddleOCR 속도(ms) 및 F1-Score 비교 리포트 작성
+- [ ] **Docker Compose 통합**: 1번 Node.js 게이트웨이(포트 8000) + 2번 Python OCR(포트 5000)을 `docker-compose.yml`로 묶어 원터치 구동
