@@ -1,74 +1,29 @@
-# OCR POC
+# OCR-POC
 
-폰 카메라로 촬영한 프레임을 WebSocket으로 서버에 전송하고, OCR 결과를 실시간 로그로 표시하는 POC.
+폰 카메라로 촬영한 프레임을 실시간으로 서버에 전송해 OCR 처리하고, 결과를 DB/대시보드에 반영하는 프로젝트.
 
-## 구성
+## 구조
 
-- `server.js` : Express + Socket.io 서버
-- `ocrClient.js` : OCR 엔진 서버로 프레임을 전달하는 어댑터 (`OCR_ENDPOINT` 미설정 시 목(mock) 응답)
-- `public/index.html` : 연결 확인용 홈페이지 (QR코드 + OCR 결과 로그 스트림)
-- `public/scan.html` : 폰에서 여는 카메라 캡처 페이지
-
-## 실행
-
-```bash
-npm install
-npm start
+```
+├── docker-compose.yml         # [루트] 3개 파트를 통합 실행하는 Master Docker Compose 파일
+├── .gitignore                 # [루트] 테스트 사진, 임시 파일 및 불필요한 파일 제외 설정
+├── zone1_client/               # [Member 1] 클라이언트 파트 (폰 카메라 캡처 + 전송 서버)
+├── zone2_ocr_server/           # [Member 2] OCR AI 서버 파트
+└── zone3_db_dashboard/         # [Member 3] DB & 대시보드 파트
 ```
 
-기본적으로 `http://localhost:8000`에서 서버가 뜬다.
+각 파트의 실행 방법/구성은 해당 폴더의 README를 참고한다.
 
-## 폰에서 접속하기 (HTTPS 필요)
+- [zone1_client/README.md](zone1_client/README.md)
+- [zone2_ocr_server/README.md](zone2_ocr_server/README.md)
+- [zone3_db_dashboard/README.md](zone3_db_dashboard/README.md)
 
-`getUserMedia`는 보안 컨텍스트(HTTPS 또는 localhost)에서만 동작하므로, 로컬 서버를 터널로 열어야 한다.
+## 전체 실행
 
-```bash
-# ngrok 사용 시
-ngrok http 8000
-
-# 또는 cloudflared 사용 시
-cloudflared tunnel --url http://localhost:8000
-```
-
-터널이 발급한 **https://** 로 시작하는 URL을 데스크탑 브라우저로 열면 홈페이지(`index.html`)가 뜨고, 거기에 표시된 QR코드를 폰으로 스캔하면 카메라 페이지(`scan.html`)로 연결된다. 카메라 권한을 허용하면 400ms 간격으로 프레임이 캡처되어 서버로 전송되고, 홈페이지의 로그에 OCR 결과가 실시간으로 쌓인다.
-
-> 주의: 데스크탑 홈페이지도 `localhost`가 아니라 터널이 준 https URL로 열어야 QR코드가 올바른 (https) scan 주소를 인코딩한다.
-
-## OCR 엔진 연동
-
-`ocrClient.js`의 `OCR_ENDPOINT` 환경변수에 OCR 서버 URL을 설정하면, 캡처된 프레임(JPEG base64)을 `{ image }` JSON으로 POST하고 `{ text }` 형태의 응답을 기대한다. 실제 스펙이 확정되면 이 어댑터만 맞춰 수정하면 된다.
-
-```bash
-OCR_ENDPOINT=http://localhost:5000/ocr npm start
-```
-
-미설정 시에는 목(mock) 응답으로 파이프라인 동작만 확인할 수 있다.
-
-## Docker로 실행하기
+루트에서 아래 명령으로 3개 파트를 한 번에 실행한다.
 
 ```bash
 docker compose up --build
 ```
 
-`http://localhost:8000`으로 접속 가능하며, 컨테이너는 `ocr-net`이라는 공유 네트워크에 붙는다. OCR 엔진 컨테이너를 같은 `ocr-net` 네트워크에 붙이면 서비스명으로 서로 통신할 수 있다 (예: OCR 엔진 서비스명이 `ocr-engine`이면 `OCR_ENDPOINT=http://ocr-engine:5000/ocr`).
-
-다른 팀의 docker-compose에서 이 네트워크에 합류하려면:
-
-```yaml
-networks:
-  ocr-net:
-    external: true
-```
-
-`OCR_ENDPOINT`는 환경변수로 오버라이드 가능하다:
-
-```bash
-OCR_ENDPOINT=http://ocr-engine:5000/ocr docker compose up --build
-```
-
-이미지만 직접 빌드/실행하려면:
-
-```bash
-docker build -t ocr-poc .
-docker run -p 8000:8000 -e OCR_ENDPOINT=http://host.docker.internal:5000/ocr ocr-poc
-```
+현재 zone1_client(client), zone2_ocr_server(ocr-server), zone3_db_dashboard(db-dashboard) 3개 서비스가 모두 구성되어 있다. 모든 서비스는 `ocr-net` 공유 네트워크에 붙어 서비스명으로 서로 통신한다. `db-dashboard`는 `SUPABASE_URL` / `SUPABASE_SERVICE_KEY` / `OPENAI_API_KEY`가 필요하므로, 실행 전 [zone3_db_dashboard/.env.example](zone3_db_dashboard/.env.example)을 복사해 `zone3_db_dashboard/.env`를 채워야 한다.

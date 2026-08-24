@@ -1,11 +1,42 @@
 services:
-  ocr-poc:
-    build: .
+  # ────────────────────────────────────────────────────────────
+  # zone1_client — 담당: Member 1 (프론트-백엔드: 폰 카메라 캡처 + 전송 서버)
+  # ────────────────────────────────────────────────────────────
+  client:
+    build: ./zone1_client
     ports:
       - "8000:8000"
     environment:
       - PORT=8000
-      - OCR_ENDPOINT=${OCR_ENDPOINT:-}
+      - OCR_ENDPOINT=${OCR_ENDPOINT:-http://ocr-server:5000/ocr}
+    networks:
+      - ocr-net
+
+  # ────────────────────────────────────────────────────────────
+  # zone2_ocr_server — 담당: Member 2 (OCR AI 서버)
+  # ────────────────────────────────────────────────────────────
+  ocr-server:
+    build: ./zone2_ocr_server
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./zone2_ocr_server/captures:/app/captures
+      - ./zone2_ocr_server/output_json:/app/output_json
+    networks:
+      - ocr-net
+
+  # ────────────────────────────────────────────────────────────
+  # zone3_db_dashboard — 담당: Member 3 (DB & 대시보드)
+  # 실행 전 zone3_db_dashboard/.env.example을 복사해 zone3_db_dashboard/.env를 채워야 한다.
+  # ────────────────────────────────────────────────────────────
+  db-dashboard:
+    build: ./zone3_db_dashboard
+    env_file:
+      - ./zone3_db_dashboard/.env
+    volumes:
+      - ./zone2_ocr_server/output_json:/app/output_json
+    environment:
+      - WATCH_FOLDER=/app/output_json
     networks:
       - ocr-net
 

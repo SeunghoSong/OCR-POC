@@ -1,1 +1,27 @@
+# 공통
 node_modules/
+.env
+*.log
+
+# Python (zone2_ocr_server 등)
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# OS / 에디터
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# 테스트용 사진 / 임시 파일
+*.tmp
+/test_images/
+/tmp/
+
+# zone2_ocr_server 런타임 산출물 (코드가 아니므로 git 제외)
+zone2_ocr_server/captures/*.jpg
+zone2_ocr_server/output_json/*.json
+!zone2_ocr_server/captures/.gitkeep
+!zone2_ocr_server/output_json/.gitkeep
