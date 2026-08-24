@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>스마트폰 카메라 스트리머 (Zero-Lag 고안정 모드)</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --card-bg: #1a1d26;
+      --accent: #4ade80;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --border: #2d3748;
+      --btn-bg: #2d3748;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      padding: 12px;
+    }
+    .container {
+      width: 100%;
+      max-width: 480px;
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+      text-align: center;
+      box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+    }
+    h1 { font-size: 18px; margin-bottom: 4px; color: #fff; }
+    p.sub { font-size: 12px; color: var(--muted); margin-bottom: 12px; }
+
+    .qr-section {
+      background: #ffffff;
+      padding: 12px;
+      border-radius: 12px;
+      display: inline-block;
+      margin-bottom: 12px;
+    }
+    #qrcode img, #qrcode canvas { margin: 0 auto; }
+    
+    .url-badge {
+      background: #11141c;
+      border: 1px solid var(--border);
+      padding: 6px 10px;
+      border-radius: 8px;
+      font-family: monospace;
+      font-size: 11px;
+      color: var(--accent);
+      word-break: break-all;
+      margin-bottom: 14px;
+    }
+
+    .camera-section {
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      position: relative;
+    }
+    .video-wrapper {
+      position: relative;
+      width: 100%;
+      border-radius: 12px;
+      overflow: hidden;
+      background: #000;
+      touch-action: manipulation;
+    }
+    video {
+      width: 100%;
+      max-height: 52vh;
+      object-fit: cover;
+      display: block;
+    }
+    
+    .roi-guide-box {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: 80%;
+      height: 80%;
+      border: 2px dashed var(--accent);
+      box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45);
+      border-radius: 8px;
+      pointer-events: none;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding-bottom: 8px;
+    }
+    .roi-guide-box::before {
+      content: "🟩 이 박스 안의 글자만 전송됩니다";
+      font-size: 11px;
+      color: var(--accent);
+      background: rgba(0,0,0,0.75);
+      padding: 2px 8px;
+      border-radius: 4px;
+    }
+
+    .focus-ring {
+      position: absolute;
+      width: 50px;
+      height: 50px;
+      border: 2px solid var(--accent);
+      border-radius: 50%;
+      transform: translate(-50%, -50%) scale(1.5);
+      opacity: 0;
+      pointer-events: none;
+      transition: transform 0.2s, opacity 0.2s;
+    }
+    .focus-ring.active {
+      opacity: 1;
+      transform: translate(-50%, -50%) scale(1);
+    }
+
+    .controls-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      width: 100%;
+      margin-top: 12px;
+    }
+    .ctrl-btn {
+      padding: 10px 8px;
+      font-size: 13px;
+      font-weight: 600;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--btn-bg);
+      color: #fff;
+      cursor: pointer;
+    }
+    .ctrl-btn:active { background: #3b4556; }
+    .ctrl-btn.primary {
+      grid-column: span 2;
+      background: var(--accent);
+      color: #0d1710;
+      border: none;
+      font-weight: bold;
+    }
+
+    .zoom-box {
+      width: 100%;
+      margin-top: 10px;
+      background: #11141c;
+      padding: 8px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      text-align: left;
+    }
+    .zoom-box label {
+      font-size: 11px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      margin-bottom: 4px;
+    }
+    .zoom-box input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent);
+    }
+
+    .status-badge {
+      display: inline-block;
+      margin-top: 10px;
+      padding: 4px 10px;
+      border-radius: 20px;
+      font-size: 11px;
+      font-weight: 600;
+      background: rgba(74, 222, 128, 0.15);
+      color: var(--accent);
+    }
+    .status-badge.error { background: rgba(239, 68, 68, 0.15); color: #ef4444; }
+
+    #startBtn {
+      width: 100%;
+      padding: 14px;
+      font-size: 15px;
+      font-weight: bold;
+      border-radius: 10px;
+      border: none;
+      background: var(--accent);
+      color: #0c150e;
+      cursor: pointer;
+      margin-top: 8px;
+    }
+    .divider { height: 1px; background: var(--border); margin: 12px 0; }
+  </style>
+</head>
+<body>
+
+<div class="container">
+  <h1>📷 Vision OCR 스트리머</h1>
+  <p class="sub">⚡ 안정적 실시간 5 FPS 모드</p>
+
+  <div id="qrContainer">
+    <div class="qr-section">
+      <div id="qrcode"></div>
+    </div>
+    <div class="url-badge" id="currentUrl">접속 주소 로딩 중...</div>
+    <p style="font-size: 12px; color: var(--muted); margin-bottom: 12px;">
+      📱 스마트폰 기본 카메라로 <b>QR 코드</b>를 스캔하세요.
+    </p>
+    <div class="divider"></div>
+  </div>
+
+  <div id="cameraControls">
+    <button id="startBtn">🚀 카메라 시작하기</button>
+  </div>
+
+  <div class="camera-section" id="cameraSection">
+    <div class="video-wrapper" id="videoWrapper">
+      <video id="video" autoplay playsinline></video>
+      <div class="roi-guide-box"></div>
+      <div class="focus-ring" id="focusRing"></div>
+    </div>
+
+    <div class="controls-grid">
+      <button class="ctrl-btn primary" id="refocusBtn">🎯 초점 다시 맞추기 (Auto Focus)</button>
+      <button class="ctrl-btn" id="zoom1Btn">🔍 1.0x (기본)</button>
+      <button class="ctrl-btn" id="zoom2Btn">🔍 2.0x (확대/권장)</button>
+    </div>
+
+    <div class="zoom-box" id="zoomBox" style="display:none;">
+      <label>
+        <span>카메라 확대 (Zoom)</span>
+        <span id="zoomVal">1.0x</span>
+      </label>
+      <input type="range" id="zoomSlider" min="1" max="5" step="0.1" value="1">
+    </div>
+
+    <canvas id="canvas" style="display:none;"></canvas>
+    <div class="status-badge" id="status">연결 대기 중...</div>
+  </div>
+</div>
+
+<script>
+  const video = document.getElementById('video');
+  const videoWrapper = document.getElementById('videoWrapper');
+  const canvas = document.getElementById('canvas');
+  const status = document.getElementById('status');
+  const startBtn = document.getElementById('startBtn');
+  const refocusBtn = document.getElementById('refocusBtn');
+  const zoom1Btn = document.getElementById('zoom1Btn');
+  const zoom2Btn = document.getElementById('zoom2Btn');
+  const zoomSlider = document.getElementById('zoomSlider');
+  const zoomVal = document.getElementById('zoomVal');
+  const zoomBox = document.getElementById('zoomBox');
+  const focusRing = document.getElementById('focusRing');
+  const qrContainer = document.getElementById('qrContainer');
+  const cameraSection = document.getElementById('cameraSection');
+  const currentUrl = document.getElementById('currentUrl');
+  let ws, videoTrack, isSending = false;
+
+  currentUrl.innerText = window.location.href;
+  new QRCode(document.getElementById("qrcode"), {
+    text: window.location.href,
+    width: 150,
+    height: 150
+  });
+
+  const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+  if (isMobile) {
+    qrContainer.style.display = 'none';
+    startBtn.innerText = "🚀 카메라 켜고 실시간 전송 시작";
+  }
+
+  async function triggerFocus(e) {
+    if (e && e.clientX) {
+      const rect = videoWrapper.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      focusRing.style.left = `${x}px`;
+      focusRing.style.top = `${y}px`;
+      focusRing.classList.add('active');
+      setTimeout(() => focusRing.classList.remove('active'), 600);
+    }
+
+    if (videoTrack) {
+      try {
+        const capabilities = videoTrack.getCapabilities ? videoTrack.getCapabilities() : {};
+        if (capabilities.focusMode && capabilities.focusMode.includes('continuous')) {
+          await videoTrack.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
+        }
+      } catch (err) {
+        console.log("Focus not supported:", err);
+      }
+    }
+  }
+
+  async function setZoom(val) {
+    if (videoTrack) {
+      try {
+        await videoTrack.applyConstraints({ advanced: [{ zoom: parseFloat(val) }] });
+        zoomVal.innerText = `${parseFloat(val).toFixed(1)}x`;
+        zoomSlider.value = val;
+      } catch (err) {
+        console.log("Zoom not supported:", err);
+      }
+    }
+  }
+
+  refocusBtn.addEventListener('click', triggerFocus);
+  videoWrapper.addEventListener('click', triggerFocus);
+  zoom1Btn.addEventListener('click', () => setZoom(1.0));
+  zoom2Btn.addEventListener('click', () => setZoom(2.0));
+  zoomSlider.addEventListener('input', (e) => setZoom(e.target.value));
+
+  startBtn.addEventListener('click', async () => {
+    startBtn.style.display = 'none';
+    qrContainer.style.display = 'none';
+    cameraSection.style.display = 'flex';
+    status.innerText = "고안정 카메라 연결 중...";
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1280 },
+          height: { ideal: 720 }
+        }
+      });
+      
+      video.srcObject = stream;
+      videoTrack = stream.getVideoTracks()[0];
+
+      if (videoTrack.getCapabilities && videoTrack.getCapabilities().zoom) {
+        const caps = videoTrack.getCapabilities();
+        zoomSlider.min = caps.zoom.min;
+        zoomSlider.max = Math.min(caps.zoom.max, 5);
+        zoomSlider.step = caps.zoom.step || 0.1;
+        zoomBox.style.display = 'block';
+      }
+
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${protocol}//${window.location.host}/ws/stream`);
+
+      ws.onopen = () => {
+        status.innerText = "🟢 실시간 전송 중 (지연 0% 모드)";
+        status.className = "status-badge";
+
+        // ★ 200ms (5 FPS) 안정적 전송 + 백프레셔 방지 로직!
+        setInterval(() => {
+          // 이전 전송이 처리 중이거나 웹소켓 버퍼가 밀려 있으면 이번 프레임 스킵!
+          if (ws.readyState === WebSocket.OPEN && video.videoWidth > 0 && ws.bufferedAmount === 0 && !isSending) {
+            isSending = true;
+            const vw = video.videoWidth;
+            const vh = video.videoHeight;
+
+            const cropRatio = 0.80;
+            const cropW = vw * cropRatio;
+            const cropH = vh * cropRatio;
+            const startX = (vw - cropW) / 2;
+            const startY = (vh - cropH) / 2;
+
+            canvas.width = cropW;
+            canvas.height = cropH;
+
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(video, startX, startY, cropW, cropH, 0, 0, cropW, cropH);
+
+            canvas.toBlob(blob => {
+              if (blob && ws.readyState === WebSocket.OPEN) {
+                ws.send(blob);
+              }
+              isSending = false;
+            }, 'image/jpeg', 0.80);
+          }
+        }, 200); // 0.2초 주기
+      };
+
+      ws.onclose = () => {
+        status.innerText = "🔴 서버 연결 끊김";
+        status.className = "status-badge error";
+      };
+    } catch (err) {
+      status.innerText = "❌ 카메라 오류: " + err.message;
+      status.className = "status-badge error";
+    }
+  });
+</script>
+</body>
+</html>
