@@ -1,6 +1,7 @@
 # 공통
 node_modules/
 .env
+.env.local
 *.log
 
 # Python (zone2_ocr_server 등)
@@ -8,6 +9,10 @@ __pycache__/
 *.pyc
 venv/
 .venv/
+
+# Secrets
+*.pem
+*.key
 
 # OS / 에디터
 .DS_Store
